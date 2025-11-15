@@ -1,0 +1,876 @@
+# Cursor Rules for TinyInvoices Dashboard
+
+## Project Overview
+This is a Next.js 16 + Supabase invoice dashboard application built with strict security, SSR-only data fetching, and incremental feature expansion.
+
+**Quick Start for AI Agents:**
+1. All data fetching is server-side only (RSC, server actions, route handlers)
+2. Use Supabase MCP to generate types after schema changes
+3. Always use `createServerSupabaseClient()` for authenticated routes
+4. Use `createServiceRoleSupabaseClient()` for public routes (share links)
+5. Check `.cursorrules` for patterns before implementing new features
+6. Follow existing code style and patterns
+
+## Core Architecture Principles
+
+### 1. Server-Side Rendering (SSR) Only
+- **ALL sensitive data fetching MUST be server-side** (RSC, server actions, or route handlers)
+- **NEVER fetch invoices or customers on the client**
+- Rely on server actions or server components only
+- Client components should only handle UI interactions, not data fetching
+
+### 2. Supabase MCP Integration
+- **ALWAYS use Supabase MCP for type introspection**
+- **NEVER hand-write invoice or customer types**
+- Always regenerate types from MCP when schema changes
+- Use `mcp_supabase_generate_typescript_types` to generate types
+- Types should be stored in `lib/types/database.ts`
+
+### 3. Security First
+- **RLS (Row Level Security) is active and required**
+- **NEVER accept client-supplied user IDs**
+- Always derive user from server-side session using `createServerSupabaseClient()`
+- All database queries must respect RLS policies
+- Use `createServerSupabaseClient()` from `@/lib/supabase/server` for all server-side operations
+
+### 4. Incremental Development
+- Complete one phase fully before moving to the next
+- Keep scope contained and maintainable
+- Ask for confirmation if schema changes are required
+- Do not jump ahead to future phases
+
+## Project Structure
+
+### File Organization
+```
+app/
+  (auth)/          # Auth routes (login)
+  (dashboard)/     # Protected dashboard routes
+    page.tsx       # Dashboard homepage (/) with analytics
+    activity/      # Activity log route (/activity)
+    invoices/      # Invoice routes (/invoices)
+    customers/    # Customer routes (/customers)
+    settings/      # Settings routes (/settings/profile)
+    layout.tsx     # Dashboard layout with auth guard
+
+components/
+  auth/            # Authentication components
+    profile-menu.tsx  # User profile dropdown menu (avatar, settings, logout)
+    logout-button.tsx # Logout button component
+  customers/        # Customer-related components
+  invoices/         # Invoice-related components
+    invoice-archived-toggle.tsx  # Archived mode toggle (Active/Archived/All)
+    invoice-filters.tsx          # Faceted filter sidebar
+    invoice-stats-bar.tsx         # Filtered stats display
+    invoice-table.tsx             # Invoice list table with archived styling
+    invoice-version-sidebar.tsx      # Version history sidebar (uses Panel component)
+    invoice-share-panel.tsx       # Share link management panel (uses Panel component)
+    archive-invoice-button.tsx    # Archive/restore button
+  dashboard/        # Dashboard analytics components
+  profile/          # Profile/seller profile components
+  ribs/             # Bank account (RIB) management components
+    ribs-management.tsx          # RIB management UI (list, create, edit, activate/deactivate, set default)
+  public/           # Public-facing components (no auth required)
+    public-invoice-view.tsx       # Public invoice view with PDF download
+  ui/               # Atomic design system components (reusable)
+    button.tsx       # Button component (variants: primary, secondary, danger, success, text)
+    alert.tsx        # Alert component (variants: error, warning, info, success)
+    badge.tsx        # Badge component (variants: status, default, info, success, warning, error)
+    card.tsx         # Card components (Card, CardHeader, CardContent)
+    panel.tsx        # Collapsible panel component
+    input.tsx        # Input field component
+    select.tsx       # Select dropdown component
+    textarea.tsx     # Textarea component
+    label.tsx        # Label component with required indicator
+    form-field.tsx   # Composite form field (Label + Input/Select/Textarea + error)
+    index.ts         # Centralized exports
+
+  lib/
+  db/              # Database query functions (server-only)
+    activity.ts     # Activity log operations
+    admin.ts        # Admin-only database operations (cross-user queries)
+    customers.ts    # Customer operations
+    dashboard.ts    # Dashboard analytics
+    invoices.ts     # Invoice operations
+    invoiceVersions.ts  # Invoice versioning
+    invoiceShareLinks.ts  # Share link operations (public + authenticated)
+    profiles.ts     # Profile operations
+    ribs.ts         # Bank account (RIB) operations
+  supabase/        # Supabase client utilities
+    server.ts       # Server-side clients (includes createServiceRoleSupabaseClient for public routes)
+    client.ts       # Client-side Supabase browser client
+  types/           # TypeScript types (generated from MCP)
+  utils/           # Utility functions
+    auth.ts         # Authentication helpers (requireAuth, requireAdmin, getAuthUserAndProfile)
+    currency.ts     # Currency formatting
+    date.ts         # Date formatting and quarter calculations
+    filters.ts      # Filter parsing and utilities
+    form-data.ts    # Form data extraction utilities (DRY pattern)
+    invoice-form.ts # Invoice form parsing and validation
+    invoiceLocking.ts # Invoice locking utilities
+    invoice.ts      # Invoice status colors, customer address formatting
+    profile.ts      # Profile completeness checking
+    server-action.ts # Server action utilities (error handling, validation)
+    supabase-query.ts # Supabase query helpers (parseNumeric, query builders)
+  pdf/             # PDF generation utilities
+scripts/
+  seedDemoData.ts  # Demo data seeding script (dev only)
+```
+
+### Route Structure
+- `/` → Dashboard homepage with analytics
+- `/invoices` → Invoice list page with faceted filters, stats, and archived mode toggle
+- `/invoices/new` → Create invoice
+- `/invoices/[id]` → Invoice detail page (with profile data, version support via `?version=N`, share panel)
+- `/invoices/[id]/edit` → Edit invoice
+- `/customers` → Customer list page
+- `/customers/new` → Create customer
+- `/customers/[id]` → Customer detail page
+- `/customers/[id]/edit` → Edit customer
+- `/activity` → Activity log page with clickable invoice links
+- `/settings/profile` → Profile/seller settings page
+- `/settings/ribs` → Bank account (RIB) management page
+- `/admin` → Admin dashboard with global overview and user management (admin only)
+- `/login` → Login page (email/password + GitHub OAuth)
+- `/auth/callback` → OAuth callback route handler (GitHub, etc.)
+- `/share/[token]` → Public invoice view (no auth required, token-based access)
+
+## Implementation Patterns
+
+### Server Components
+- Use async/await for data fetching
+- Always check authentication before fetching data
+- Use `redirect()` or `notFound()` for error handling
+- Pass data as props to client components
+
+### Server Actions
+- Place in `actions.ts` files within route directories
+- Always validate user authentication using `requireAuth()` or `requireAdmin()`
+- Use `revalidatePath()` after mutations
+- Return `{ success: boolean, error?: string }` or `{ success: boolean, id: string }`
+- Never trust client input - validate and sanitize
+- **Use form data utilities** from `@/lib/utils/form-data` for extracting form values
+- **Use `extractCustomerFormData()`** for customer forms (DRY pattern)
+- **Use `getFormString()`, `getFormNumber()`, etc.** for consistent form extraction
+- Wrap complex operations in try/catch with user-friendly error messages
+
+### Client Components
+- Mark with `"use client"` directive
+- Only handle UI interactions and state
+- Use server actions for data mutations
+- Use `useRouter()` for navigation after mutations
+- Use `useTransition()` for optimistic updates
+
+### Database Queries
+- All queries in `lib/db/` directory
+- Always use `createServerSupabaseClient()` for server-side queries (authenticated routes)
+- For public routes (share links), use `createServiceRoleSupabaseClient()` to bypass RLS
+- Always filter by `user_id` (RLS handles this, but be explicit)
+- Use TypeScript types from `lib/types/database.ts`
+- Handle errors gracefully
+- Public routes must validate tokens, expiry, and revocation in application code
+- **Parallelize independent queries** using `Promise.all()` for better performance
+- **Use `parseNumeric()`** from `@/lib/utils/supabase-query` for safe numeric parsing from query results
+- Prefer direct query destructuring over intermediate `query: any` variables when possible
+
+### Type Safety
+- Use generated types from Supabase MCP
+- Create extended interfaces for relations (e.g., `InvoiceWithRelations`)
+- Never use `any` types - use proper TypeScript types
+- Type all function parameters and return values
+
+## Completed Phases (Quick Reference)
+
+**All phases are complete. Key features:**
+- ✅ Invoice CRUD with versioning, archiving, and share links
+- ✅ Customer management
+- ✅ Dashboard analytics with filtering (revenue, trends, top customers)
+- ✅ Faceted invoice filtering (year, quarter, customer, status, currency, tag, search, archived mode)
+- ✅ Seller profile system with completeness checking
+- ✅ Bank account (RIB) management with invoice snapshots
+- ✅ Activity logging with clickable invoice links
+- ✅ PDF generation with profile and RIB data
+- ✅ GitHub OAuth authentication
+- ✅ User avatar and profile menu
+- ✅ Admin dashboard with user management and inline activity viewer
+- ✅ Demo data seeding script
+
+**For detailed phase documentation, see git history or ask for specific phase details.**
+
+## Code Style Guidelines
+
+### Naming Conventions
+- Components: PascalCase (e.g., `InvoiceForm`)
+- Files: kebab-case for pages, PascalCase for components
+- Functions: camelCase
+- Types/Interfaces: PascalCase
+- Constants: UPPER_SNAKE_CASE
+
+### Import Organization
+1. React/Next.js imports
+2. Third-party library imports
+3. Internal component imports
+4. Utility/type imports
+5. Relative imports
+
+### Component Structure
+```typescript
+// 1. Imports
+// 2. Type definitions
+// 3. Component function
+// 4. Helper functions (if needed)
+// 5. Export
+```
+
+### Error Handling
+- Always use try/catch in async functions
+- Return error objects from server actions: `{ error: string }`
+- Display user-friendly error messages
+- Log errors for debugging
+
+### Form Handling
+- Use server actions for form submissions
+- Client components handle form state
+- Use `useTransition()` for loading states
+- Show loading indicators during submission
+- Redirect on success, show errors on failure
+
+## UI/UX Guidelines
+
+### Design System
+- Use Tailwind CSS for all styling
+- Follow existing design patterns
+- Maintain consistent spacing and typography
+- Use Tailwind's color palette (indigo for primary, gray for neutrals)
+
+### Accessibility
+- All charts must have readable labels (14px+, dark colors)
+- Proper contrast ratios for text
+- Accessible form labels
+- Keyboard navigation support
+- ARIA labels where needed
+
+### Responsive Design
+- Mobile-first approach
+- Use Tailwind responsive breakpoints (sm, md, lg)
+- Test on different screen sizes
+- Ensure tables are scrollable on mobile
+
+## Database Schema Patterns
+
+### Invoice Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, foreign key to auth.users)
+- `customer_id` (uuid, foreign key to customers)
+- `invoice_number` (text)
+- `issue_date` (date)
+- `date_paid` (date, nullable) - used for tax reporting
+- `order_total` (numeric)
+- `currency` (text, default 'EUR')
+- `status` (text: 'draft', 'sent', 'paid', 'unpaid', 'overdue')
+- `year` (integer) - calculated from issue_date
+- `paid` (boolean)
+- `paid_quarter` (text, nullable) - calculated from date_paid
+- `creation_quarter` (text, nullable) - calculated from issue_date
+- `tags` (text array, nullable)
+- `is_active` (boolean, default true) - soft delete flag
+- `deleted_at` (timestamptz, nullable) - timestamp when archived
+- `pdf_filename` (text, nullable)
+- `rib_id` (uuid, nullable, FK -> ribs) - references selected bank account
+- `rib_snapshot` (jsonb, nullable) - frozen snapshot of RIB details at invoice creation
+- `rib_credit_agricole` (boolean, nullable) - deprecated, kept for legacy data
+- `created_at`, `updated_at` (timestamptz)
+
+### Customer Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, foreign key to auth.users)
+- `name` (text, required)
+- `billing_name` (text, nullable)
+- Address fields: `street1`, `street2`, `city`, `state`, `zipcode`, `country`
+- `tag` (text, nullable)
+- `notes` (text, nullable)
+- `created_at`, `updated_at` (timestamptz)
+
+### Invoice Items Fields
+- `id` (uuid, primary key)
+- `invoice_id` (uuid, foreign key to invoices)
+- `description` (text)
+- `quantity` (numeric, default 1)
+- `unit_price` (numeric)
+- `line_total` (numeric, calculated)
+- `is_active` (boolean, default true) - soft delete flag
+- `created_at`, `updated_at`, `deleted_at` (timestamptz)
+
+### Invoice Versions Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, foreign key to auth.users)
+- `invoice_id` (uuid, foreign key to invoices)
+- `version_number` (integer) - sequential version number
+- `snapshot` (jsonb) - complete snapshot of invoice state (invoice, customer, items)
+- `status_at_version` (text) - invoice status at time of snapshot
+- `total_at_version` (numeric) - invoice total at time of snapshot
+- `reason` (text: 'created', 'updated', 'status_changed', 'deleted')
+- `created_at` (timestamptz)
+- RLS policy: users can only access their own invoice versions
+
+### Activity Logs Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, foreign key to auth.users)
+- `entity_type` (text: 'invoice', 'customer')
+- `entity_id` (uuid) - ID of the entity (invoice or customer)
+- `action` (text: 'created', 'updated', 'deleted', 'status_changed', 'paid', 'unpaid')
+- `message` (text) - human-readable activity message
+- `changes` (jsonb, nullable) - detailed change information
+- `metadata` (jsonb, nullable) - additional context (invoice_number, customer_name, version_number, etc.)
+- `created_at` (timestamptz)
+- RLS policy: users can only access their own activity logs
+
+### RIBs Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, foreign key to auth.users)
+- `label` (text, required) - e.g., "Credit Agricole - Pro"
+- `bank_name` (text, nullable) - e.g., "Crédit Agricole"
+- `account_holder` (text, nullable) - e.g., "Tim Benniks"
+- `iban` (text, required)
+- `bic` (text, nullable) - SWIFT/BIC code
+- `additional_info` (text, nullable) - e.g., "Domiciliation: Agence de Nogaro"
+- `is_active` (boolean, default true) - soft delete flag
+- `is_default` (boolean, default false) - default RIB for new invoices (one per user)
+- `created_at`, `updated_at` (timestamptz)
+- RLS policies:
+  - "RIBs visible to owner" - users can only see their own RIBs
+  - "RIBs insert by owner" - users can only create their own RIBs
+  - "RIBs update by owner" - users can only update their own RIBs
+
+### Profile Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, unique, foreign key to auth.users)
+- Identity: `display_name`, `business_name`
+- Address: `address_line1`, `address_line2`, `postal_code`, `city`, `country`
+- Contact: `email`, `phone`
+- Legal: `siret`, `vat_number`, `vat_note`
+- Branding: `avatar_url`, `default_currency` (default 'EUR')
+- Role: `role` (text, default 'user', check constraint: 'user' | 'admin')
+- Note: Bank fields (bank_account_label, iban, bic, bank_name) removed - use RIBs system instead
+- `created_at`, `updated_at` (timestamptz)
+- RLS policy: users can only access their own profile, admins can access all profiles
+
+### Invoice Share Links Fields
+- `id` (uuid, primary key)
+- `user_id` (uuid, foreign key to auth.users)
+- `invoice_id` (uuid, foreign key to invoices)
+- `token` (text, unique) - cryptographically secure, unguessable token (32+ chars)
+- `expires_at` (timestamptz, nullable) - time-based expiry (null = never expires)
+- `max_views` (integer, nullable) - maximum view count (null = unlimited)
+- `views_count` (integer, default 0) - current view count
+- `revoked_at` (timestamptz, nullable) - manual revocation timestamp
+- `last_accessed_at` (timestamptz, nullable) - last access timestamp
+- `created_at` (timestamptz)
+- RLS policies:
+  - "Invoice share links visible to owner only" - owners can manage their links
+  - "Public can read share links" - allows public read access by token (safe due to unguessable tokens)
+
+## Security Checklist
+
+- [ ] All routes protected with auth guard
+- [ ] RLS policies active on all tables
+- [ ] Server-side user validation on all queries
+- [ ] No client-side user ID references
+- [ ] Input validation on all forms
+- [ ] Error messages don't leak sensitive info
+- [ ] PDF generation doesn't expose sensitive data
+
+## Testing Considerations
+
+- Test with different user accounts (RLS isolation)
+- Test with empty data sets
+- Test with large data sets
+- Test form validation
+- Test error scenarios
+- Test filter combinations
+- Test PDF generation
+
+## Utility Modules
+
+### Form Data Utilities (`lib/utils/form-data.ts`)
+**Purpose:** Eliminate repetitive form data extraction patterns
+
+**Key Functions:**
+- `getFormString(formData, key)` - Extract and trim string (returns null if empty)
+- `getFormStringRequired(formData, key)` - Extract required string (throws if missing)
+- `getFormNumber(formData, key)` - Extract and parse number
+- `getFormBoolean(formData, key)` - Extract boolean value
+- `getFormDate(formData, key)` - Extract date string
+- `getFormStringArray(formData, key)` - Extract array of strings
+- `extractCustomerFormData(formData)` - Complete customer form extraction
+
+**Usage:**
+```typescript
+import { extractCustomerFormData, getFormString } from '@/lib/utils/form-data'
+
+// Instead of:
+const name = formData.get('name') as string
+const city = formData.get('city')?.toString() || null
+
+// Use:
+const customerData = extractCustomerFormData(formData)
+const city = getFormString(formData, 'city')
+```
+
+### Supabase Query Utilities (`lib/utils/supabase-query.ts`)
+**Purpose:** Reduce type casting and improve type safety
+
+**Key Functions:**
+- `parseNumeric(value)` - Safely parse numeric values from query results (handles string/number/null)
+- `createQueryBuilder()` - Type-safe query builder (foundation for future improvements)
+
+**Usage:**
+```typescript
+import { parseNumeric } from '@/lib/utils/supabase-query'
+
+// Instead of:
+const amount = typeof inv.order_total === 'string' 
+  ? parseFloat(inv.order_total) 
+  : (inv.order_total as number) || 0
+
+// Use:
+const amount = parseNumeric(inv.order_total)
+```
+
+### Server Action Utilities (`lib/utils/server-action.ts`)
+**Purpose:** Standardize server action patterns
+
+**Key Types & Functions:**
+- `ActionResult<T>` - Standardized return type for server actions
+- `withErrorHandling(action, errorMessage)` - Consistent error handling wrapper
+- `validateRequired(data, requiredFields)` - Field validation helper
+
+**Usage:**
+```typescript
+import { withErrorHandling, validateRequired } from '@/lib/utils/server-action'
+
+// Wrap actions with consistent error handling
+return await withErrorHandling(async () => {
+  // Your action logic
+  return { success: true, data }
+}, 'Failed to perform action')
+```
+
+## Common Patterns
+
+### Fetching Data
+```typescript
+const supabase = await createServerSupabaseClient()
+const { data: { user } } = await supabase.auth.getUser()
+if (!user) redirect('/login')
+
+const data = await getInvoices() // Server-side function
+```
+
+### Parallel Query Execution (Performance)
+```typescript
+// Fetch multiple independent queries in parallel
+const [result1, result2, result3] = await Promise.all([
+  supabase.from('table1').select('*'),
+  supabase.from('table2').select('*'),
+  supabase.from('table3').select('*'),
+])
+
+if (result1.error) throw new Error('Failed to fetch table1')
+// ... handle other errors
+```
+
+### Server Actions with Form Data Utilities
+```typescript
+'use server'
+import { extractCustomerFormData } from '@/lib/utils/form-data'
+import { requireAuth } from '@/lib/utils/auth'
+
+export async function createCustomerAction(formData: FormData) {
+  try {
+    await requireAuth() // Validates authentication
+    
+    const customerData = extractCustomerFormData(formData) // DRY form extraction
+    const customer = await createCustomer(customerData)
+    
+    revalidatePath('/customers')
+    return { success: true, customerId: customer.id }
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : 'Failed to create customer'
+    }
+  }
+}
+```
+
+### Client Form Submission
+```typescript
+const [isPending, startTransition] = useTransition()
+const router = useRouter()
+
+startTransition(async () => {
+  const result = await createInvoiceAction(formData)
+  if (result.error) {
+    setError(result.error)
+  } else {
+    router.push(`/invoices/${result.id}`)
+    router.refresh() // Refresh server components
+  }
+})
+```
+
+### Form Data Extraction (DRY Pattern)
+```typescript
+// ❌ DON'T: Repetitive form extraction
+const name = formData.get('name') as string
+const city = formData.get('city')?.toString() || null
+const zipcode = formData.get('zipcode')?.trim() || null
+
+// ✅ DO: Use utility functions
+import { getFormString, getFormStringRequired } from '@/lib/utils/form-data'
+
+const name = getFormStringRequired(formData, 'name')
+const city = getFormString(formData, 'city')
+const zipcode = getFormString(formData, 'zipcode')
+
+// ✅ DO: Use domain-specific extractors
+import { extractCustomerFormData } from '@/lib/utils/form-data'
+const customerData = extractCustomerFormData(formData)
+```
+
+## Chart Accessibility Standards
+
+- Font sizes: Minimum 14px for all labels
+- Colors: Dark text (#374151 or #111827) on light backgrounds
+- Contrast: WCAG AA compliant (4.5:1 ratio)
+- Tooltips: Clear, readable with proper padding
+- Legends: Visible and properly styled
+- Axis labels: Clear and readable
+
+## Filter Implementation
+
+### Dashboard Filters
+- Filters use URL search params for state
+- Year filter only shows years with invoices
+- Quarter filter disabled until year is selected
+- All analytics respect filters when active
+- Filters based on `date_paid` for tax reporting
+- Reset button clears all filters
+
+### Invoice List Filters (Phase 9 + Phase 13)
+- Comprehensive faceted filtering on `/invoices` page
+- Filter types: Year, Quarter, Customer, Status, Currency, Tag, Search, Archived Mode
+- Archived mode: `'active' | 'archived' | 'all'` (defaults to 'active')
+- All filters use URL search params (Next.js 15+ requires `await searchParams`)
+- Filter parsing: `parseInvoiceListFilter()` in `lib/utils/filters.ts`
+- Server-side filtering via `getFilteredInvoices()` in `lib/db/invoices.ts`
+- Search filter: post-processed in memory (searches invoice_number, customer name, tags)
+- Tag filter: uses Supabase `contains` operator for array fields
+- Quarter filter: dependent on year selection
+- Filter options dynamically fetched from database
+- Archived mode filter: applies `is_active` condition based on `archivedMode` value
+- Filter serialization: `archived` param only included in URL when not 'active' (keeps URLs clean)
+
+## PDF Generation
+
+- Client-side generation using jspdf + html2canvas
+- Hidden HTML template rendered off-screen
+- Multi-page support for long invoices (fixed duplicate page issue)
+- Includes all invoice data, customer info, line items
+- Uses profile data for seller information:
+  - Seller block (left): avatar, display name, business name, address, email, phone, SIRET
+  - VAT note at bottom
+- Uses `invoice.rib_snapshot` for bank information:
+  - Bank section (bottom left): label, account holder, IBAN, BIC, bank name, additional info
+  - Falls back to profile bank fields if `rib_snapshot` is null (legacy support)
+- Proper error handling and loading states
+- PDF component receives both `invoice` and `profile` props
+
+## Analytics Functions
+
+- All analytics functions accept optional `PaidRevenueFilter`
+- When filtering, only show paid invoices with `date_paid`
+- Filter by year and/or quarter based on payment date
+- Functions: `getRevenueByYear`, `getInvoiceCounts`, `getMonthlyRevenue`, 
+  `getTopCustomers`, `getAverageInvoiceValue`, `getPaidRevenueByDatePaid`
+
+## Invoice List Functions
+
+- `getFilteredInvoices(filter, supabase)`: Returns filtered invoices based on `InvoiceListFilter`
+  - Respects `archivedMode` filter (filters by `is_active` field)
+- `getInvoiceListAggregates(filter, supabase)`: Returns stats for filtered invoices
+  - Respects `archivedMode` filter so stats match current view
+- `getInvoiceFacetCounts(filter, supabase)`: Returns facet counts for filter options
+  - Respects `archivedMode` filter for accurate counts
+- Helper functions for filter options:
+  - `getAvailableInvoiceYears()`: Years that have invoices (active only)
+  - `getAvailableCurrencies()`: Currencies in use (active only)
+  - `getAvailableTags()`: Tags in use (active only)
+  - `getAvailableStatuses()`: Static list of statuses
+- All functions respect RLS and user_id scoping
+
+## Profile System
+
+- `getOrCreateCurrentUserProfile(supabase)`: Gets or creates profile for current user
+- `updateCurrentUserProfile(input)`: Updates current user's profile
+- `getProfileCompleteness(profile)`: Checks profile completeness, returns missing fields
+- Critical fields for completeness: display_name, address_line1, postal_code, city, country, email, siret
+- Note: Bank fields (iban, bank_name) removed from profile completeness checks - use RIBs system instead
+- Profile page shows completeness indicator
+- Invoice detail page shows warning banner if profile incomplete
+- Profile data used in PDF generation for seller information (not bank info - use RIB snapshot)
+
+## RIB System
+
+### RIB Management
+- `getActiveRibsForUser()`: Gets active RIBs, ordered by `is_default` (descending) then `created_at` (descending)
+- `getAllRibsForUser()`: Gets all RIBs (active/inactive), ordered by `created_at` (descending)
+- `getRibById(id)`: Gets a single RIB by ID (user-scoped)
+- `getDefaultRibForUser()`: Gets the default active RIB for the user (if any)
+- `createRib(input)`: Creates a new RIB
+- `updateRib(id, input)`: Updates an existing RIB
+- `deactivateRib(id)`: Sets `is_active` to `false` (soft delete)
+- `reactivateRib(id)`: Sets `is_active` to `true`
+- `deleteRib(id)`: Permanently deletes a RIB (hard delete)
+- `setDefaultRib(id)`: Sets a RIB as default, unsetting any other default RIBs for the user
+- `unsetDefaultRib(id)`: Unsets a RIB as default
+
+### Invoice RIB Integration
+- On invoice create/edit:
+  - Fetch active RIBs via `getActiveRibsForUser()`
+  - Determine default: first check `getDefaultRibForUser()`, then fall back to first active RIB
+  - User selects RIB from dropdown
+  - On save: fetch selected RIB via `getRibById(ribId)`, build `rib_snapshot` JSON, store both `rib_id` and `rib_snapshot`
+- `rib_snapshot` structure (JSONB):
+  ```json
+  {
+    "label": "Crédit Agricole Pro",
+    "bank_name": "Crédit Agricole",
+    "account_holder": "Tim Benniks",
+    "iban": "FR76 1234 5678 9012 3456 7890 123",
+    "bic": "AGRIFRPPXXX",
+    "additional_info": "Domiciliation: Agence de Nogaro"
+  }
+  ```
+- Invoice display always uses `rib_snapshot` (never live RIB data) for legal correctness
+- If `rib_snapshot` is null, fall back to profile bank fields (legacy support)
+
+### RIB Snapshot Pattern
+- **Always use `rib_snapshot` for rendering** - never join to `ribs` table for invoice display
+- `rib_snapshot` is the source of truth for invoice bank details
+- `ribs` table is only used as a template/master data for creating new invoices
+- Changing or deactivating a RIB does not affect existing invoices (they keep their snapshot)
+
+## Invoice Versioning System
+
+- `createInvoiceVersion(invoiceId, reason)`: Creates a version snapshot
+  - Reasons: 'created', 'updated', 'status_changed', 'deleted'
+  - Automatically increments version number
+  - Stores complete snapshot (invoice, customer, items)
+- `getInvoiceVersions(invoiceId)`: Gets all versions for an invoice (ordered DESC)
+- `getInvoiceVersionByNumber(invoiceId, versionNumber)`: Gets specific version
+- `getLatestVersionNumber(invoiceId)`: Gets the highest version number
+- Version snapshots are created automatically on invoice mutations
+- Versioning is non-blocking (errors don't break primary operations)
+- Invoice detail page supports `?version=N` URL parameter to view old versions
+- Version sidebar shows all versions with navigation
+
+## Activity Log System
+
+- `logActivity(input)`: Logs an activity event (non-blocking)
+  - Input: entityType, entityId, action, message, changes?, metadata?
+  - Errors are logged but don't throw
+- `getRecentActivity(limit)`: Gets recent activity logs (default 50)
+- `getActivityStats(days)`: Gets aggregated stats for last N days (default 30)
+- Activity logs include metadata:
+  - Invoice activities: invoice_number, customer_name, version_number, status_from, status_to
+  - Customer activities: customer_name
+- Activity page at `/activity` shows:
+  - Stats cards (total events, invoices created/updated/paid, customers created)
+  - Recent activity timeline with clickable invoice links
+- Invoice activities are clickable and navigate to invoice detail page
+- Version-aware links: if version_number exists, link includes `?version=N` parameter
+
+## Soft Delete / Archive System
+
+- Invoices and invoice items support soft delete via `is_active` and `deleted_at` fields
+- `softDeleteInvoiceAction(id)`: Archives an invoice (sets `is_active = false`, `deleted_at = now()`)
+- `restoreInvoiceAction(id)`: Restores an archived invoice (sets `is_active = true`, `deleted_at = null`)
+- Archived invoices are hidden from default views but accessible via archived mode
+- Archive/restore buttons on invoice detail page
+- Archive creates a version snapshot before archiving
+- Activity logs track archive/restore actions
+
+## Public Routes and Service Role Client
+
+### Service Role Client
+- `createServiceRoleSupabaseClient()` in `lib/supabase/server.ts`
+- Used for public routes that need to bypass RLS (e.g., share links)
+- Requires `SUPABASE_SERVICE_ROLE_KEY` environment variable (falls back to anon key)
+- Only use in public routes with proper token validation
+- Service role key bypasses RLS entirely - use with caution
+
+### Public Route Patterns
+- Public routes should validate tokens/access before fetching data
+- Use service role client for database access
+- Never expose sensitive data in public views
+- Validate expiry, revocation, and access limits in application code
+- Example: `/share/[token]` validates token, checks expiry/revocation, then fetches invoice
+
+## Share Link System
+
+### Share Link Functions
+- `createInvoiceShareLink(input)`: Creates share link (only for active invoices, owner only)
+- `revokeInvoiceShareLink(id)`: Revokes a share link (owner only)
+- `listInvoiceShareLinksForInvoice(invoiceId)`: Lists all share links for an invoice (owner only)
+- `getShareLinkByToken(token)`: Public function to get share link by token (validates expiry/revocation)
+- `incrementShareLinkViews(id)`: Non-blocking view counter
+- `getInvoiceByIdPublic(id)`: Public invoice fetcher (uses service role client)
+
+### Share Link Validation
+- Tokens are validated for:
+  - Existence in database
+  - Not revoked (`revoked_at IS NULL`)
+  - Not expired (`expires_at IS NULL OR expires_at > now()`)
+  - Max views not reached (`max_views IS NULL OR views_count < max_views`)
+- Case-insensitive token matching handles copy-paste issues (I/l, O/0 confusion)
+
+### Share Panel UI
+- Collapsible panel (collapsed by default)
+- When collapsed: shows preview of first share link (token, views, status)
+- When expanded: full share link management interface
+- Shows "+X more links" indicator when multiple links exist
+
+### Version Sidebar UI
+- Collapsible sidebar (collapsed by default)
+- When collapsed: shows preview of current version (version number, status, amount)
+- When expanded: full version history list
+- Shows "+X more versions" indicator when multiple versions exist
+
+## Atomic Design System
+
+**All new components should use the atomic design system from `@/components/ui`**
+
+### UI Components (`components/ui/`)
+- **Button**: `primary`, `secondary`, `danger`, `success`, `text` variants; `sm`, `md`, `lg` sizes
+- **Alert**: `error`, `warning`, `info`, `success` variants
+- **Badge**: `status`, `default`, `info`, `success`, `warning`, `error` variants
+- **Card**: `Card`, `CardHeader`, `CardContent` subcomponents
+- **Panel**: Collapsible sidebar/panel with preview support
+- **Input**: Standardized input field with error state
+- **Select**: Standardized select dropdown with error state
+- **Textarea**: Standardized textarea with error state
+- **Label**: Label with optional required indicator
+- **FormField**: Composite component (Label + Input/Select/Textarea + error message)
+
+### Usage Pattern
+```typescript
+import { Button, Alert, FormField, Input, Card, CardHeader, CardContent } from '@/components/ui'
+
+// Use FormField for consistent form layout
+<FormField label="Name" required>
+  <Input id="name" value={name} onChange={(e) => setName(e.target.value)} />
+</FormField>
+
+// Use Button with variants
+<Button variant="primary" isLoading={isPending}>Submit</Button>
+<Button variant="secondary">Cancel</Button>
+
+// Use Alert for notifications
+<Alert variant="error">{errorMessage}</Alert>
+
+// Use Card for containers
+<Card>
+  <CardHeader>Title</CardHeader>
+  <CardContent>Content</CardContent>
+</Card>
+```
+
+## Additional Utilities
+
+**See "Key Utilities Reference" section above for essential utilities. Additional helpers:**
+
+- **Invoice** (`lib/utils/invoice.ts`): `getStatusColor()`, `formatCustomerAddress()`
+- **Profiles** (`lib/db/profiles.ts`): `getOrCreateCurrentUserProfile()`, `updateCurrentUserProfile()`, `createEmptyProfile()`
+- **Auth** (`lib/utils/auth.ts`): `getUserAvatarUrl()`, `getAuthUser()`, `getAuthUserAndProfile()`
+- **Date** (`lib/utils/date.ts`): `formatDate()`, `getQuarterString()`, `matchesDateFilter()`
+- **Currency** (`lib/utils/currency.ts`): `formatCurrency()`
+- **Filters** (`lib/utils/filters.ts`): `parseInvoiceListFilter()` (handles Next.js 15+ async searchParams)
+
+## Authentication & User Management
+
+### OAuth Authentication
+- GitHub OAuth is configured and enabled
+- OAuth callback route at `/auth/callback` handles redirects
+- Uses Supabase SSR patterns for session management
+- Redirect URLs must be configured in Supabase dashboard
+
+### User Avatar System
+- Avatars are synced from OAuth providers (GitHub) to profile table
+- Avatar priority: profile.avatar_url → auth.user_metadata.avatar_url → auth.user_metadata.picture → initials
+- Avatar syncing happens automatically in `getOrCreateCurrentUserProfile()`
+- Avatars are displayed in:
+  - Dashboard header (profile menu trigger)
+  - Invoice PDFs (seller section)
+- Initials generation:
+  - Uses display_name if available (e.g., "Tim Benniks" → "TB")
+  - Falls back to email first letter if no display name
+  - Falls back to "U" if nothing available
+
+### Profile Menu
+- Profile menu is the primary way to access settings
+- Menu includes: Profile Settings, Bank Accounts, Logout
+- Accessible via avatar/initials click in dashboard header
+- Main navigation no longer includes Profile/Bank Accounts links
+
+## Important Notes
+
+### Code Quality
+- Never commit `.env.local` files or `.env` files with service role keys
+- Always regenerate types after schema changes (use `mcp_supabase_generate_typescript_types`)
+- Keep components small and focused (single responsibility)
+- **ALWAYS use atomic design system components from `@/components/ui` for new UI elements**
+- Reuse existing patterns and utilities (DRY principle)
+- Extract shared logic to utility functions
+- Document complex logic with comments
+- Follow existing code style consistently
+- Migrate existing components to use UI components when updating them
+
+### Next.js Specifics
+- Next.js 15+ requires `searchParams` to be awaited (it's a Promise)
+- Use `router.refresh()` instead of `window.location.reload()` for data updates
+- Server components are async by default
+- Client components must use `"use client"` directive
+
+### Data Handling
+- Profile data is optional - handle missing fields gracefully in PDF/invoice views
+- All filter state should be URL-based for shareability
+- Activity logging and versioning are non-blocking - errors should not break primary operations
+- View counting is non-blocking - errors don't break page load
+
+### Invoice Features
+- Archived invoices are accessible but visually distinct (dimmed styling, badges)
+- Invoice version URLs are shareable: `/invoices/[id]?version=N`
+- Activity log invoice links automatically include version parameter when available
+- Archived mode toggle preserves other filter parameters when switching modes
+- Share links can be created for active invoices only (archived invoices require restoration first)
+
+### Share Links
+- Public share links show archived/locked banners but still display invoice content
+- Service role key is recommended for public routes but RLS policy allows anon key fallback
+- Share link tokens are URL-safe base64url encoded (32+ characters)
+- Case-insensitive token matching handles copy-paste issues (I/l, O/0 confusion)
+
+### Profile System
+- Profile completeness warnings help ensure invoices have required legal information
+- Use `createEmptyProfile(userId)` for fallback profiles in public routes
+- Bank account information is now managed via RIBs system, not profile
+
+### RIB System
+- Each invoice stores a frozen snapshot of bank details at creation time (`rib_snapshot`)
+- This ensures legal correctness: changing a RIB later doesn't mutate old invoices/PDFs
+- Default RIB is preselected on new invoices (explicit default, or latest created active RIB)
+- RIB management UI at `/settings/ribs` allows full CRUD operations
+- Legacy `rib_credit_agricole` column is deprecated but kept for historical data
+- Migration script backfilled existing invoices with appropriate RIB assignments
+

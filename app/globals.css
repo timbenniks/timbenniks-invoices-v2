@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+/* Accessibility improvements for form elements */
+@layer base {
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="number"],
+  input[type="date"],
+  input[type="tel"],
+  input[type="url"],
+  textarea,
+  select {
+    @apply text-gray-900 bg-white;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    @apply text-gray-400;
+  }
+
+  select {
+    @apply text-gray-900;
+  }
+
+  select option {
+    @apply text-gray-900 bg-white;
+  }
+
+  /* Ensure focus states are visible */
+  input:focus,
+  textarea:focus,
+  select:focus {
+    @apply outline-none ring-2 ring-indigo-500 border-indigo-500;
+  }
+}
+
+/* Demo Mode - Blur sensitive information */
+.demo-mode .demo-blur {
+  filter: blur(6px);
+  transition: filter 150ms ease-out;
+  user-select: none;
+}
+
+/* Allow links and interactive elements to remain clickable when blurred */
+.demo-mode .demo-blur a,
+.demo-mode .demo-blur button,
+.demo-mode .demo-blur [role="button"],
+.demo-mode .demo-blur input,
+.demo-mode .demo-blur select,
+.demo-mode .demo-blur textarea {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
