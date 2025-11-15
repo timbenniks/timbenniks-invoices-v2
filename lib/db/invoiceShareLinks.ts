@@ -110,9 +110,8 @@ export async function revokeInvoiceShareLink(id: string): Promise<void> {
     revoked_at: new Date().toISOString(),
   }
 
-  const { error } = await supabase
-    .from('invoice_share_links')
-    .update(updateData as any)
+  const query: any = (supabase.from('invoice_share_links') as any).update(updateData as any)
+  const { error } = await query
     .eq('id', id)
     .eq('user_id', userId)
 
@@ -222,13 +221,11 @@ export async function incrementShareLinkViews(id: string): Promise<void> {
 
     if (current) {
       // Increment and update
-      await supabase
-        .from('invoice_share_links')
-        .update({
-          views_count: (current.views_count || 0) + 1,
-          last_accessed_at: new Date().toISOString(),
-        } as any)
-        .eq('id', id)
+      const query: any = (supabase.from('invoice_share_links') as any).update({
+        views_count: (current.views_count || 0) + 1,
+        last_accessed_at: new Date().toISOString(),
+      } as any)
+      await query.eq('id', id)
     }
   } catch (error) {
     console.error('Failed to increment share link views:', error)
